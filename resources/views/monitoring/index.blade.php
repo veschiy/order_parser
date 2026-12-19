@@ -13,7 +13,7 @@
                     <p class="mt-1 text-sm text-slate-400">Введіть дані вручну для перевірки наявності в указах Президента.</p>
                 </div>
 
-                <form method="POST" action="{{ route('monitoring.store') }}" class="space-y-4" onsubmit="document.getElementById('monitoringStore-loading').classList.remove('hidden')">
+                <form method="POST" action="{{ route('monitoring.store') }}" class="space-y-4" data-monitoring-save-state onsubmit="document.getElementById('monitoringStore-loading').classList.remove('hidden')">
                     @csrf
                     <div>
                         <label for="full_name" class="mb-1 block text-sm font-medium text-slate-300">ПІБ <span class="text-rose-400">*</span></label>
@@ -389,7 +389,7 @@
                 <button type="button" data-close-modal="editModal" class="text-slate-400 hover:text-white">&times;</button>
             </div>
 
-            <form id="editForm" method="POST" action="" class="space-y-4">
+            <form id="editForm" method="POST" action="" class="space-y-4" data-monitoring-save-state>
                 @csrf
                 @method('PUT')
                 <div>

@@ -8,6 +8,7 @@ use App\Models\MonitoringRecord;
 use App\Services\Monitoring\MonitoringCsvExportService;
 use App\Services\Monitoring\MonitoringCsvImporter;
 use App\Services\Monitoring\MonitoringEvaluationStore;
+use App\Services\Monitoring\MonitoringEvaluator;
 use App\Services\Monitoring\MonitoringQueryService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -38,7 +39,7 @@ final class MonitoringController extends Controller
         ]);
     }
 
-    public function store(Request $request, MonitoringEvaluationStore $evaluationStore): RedirectResponse
+    public function store(Request $request, MonitoringEvaluationStore $evaluationStore, MonitoringEvaluator $evaluator): RedirectResponse
     {
         $validated = $request->validate([
             'sheet' => ['nullable', 'string', 'max:255'],
@@ -51,20 +52,19 @@ final class MonitoringController extends Controller
 
         $fullName = is_string($validated['full_name']) ? trim($validated['full_name']) : '';
 
-        MonitoringRecord::query()->create([
+        $evaluationStore->saveRecord(new MonitoringRecord, [
             'sheet' => $validated['sheet'] ?? null,
             'full_name' => $fullName,
             'tax_id' => $validated['tax_id'] ?? null,
             'submission_date' => $validated['submission_date'] ?? null,
             'rank' => is_string($validated['rank'] ?? null) ? trim($validated['rank']) : null,
             'award' => $validated['award'] ?? null,
-        ]);
-        $evaluationStore->markStale();
+        ], $evaluator);
 
         return redirect()->route('monitoring.index')->with('status', 'Запис моніторингу успішно додано.');
     }
 
-    public function update(Request $request, MonitoringEvaluationStore $evaluationStore, int $id): RedirectResponse
+    public function update(Request $request, MonitoringEvaluationStore $evaluationStore, MonitoringEvaluator $evaluator, int $id): RedirectResponse
     {
         $record = MonitoringRecord::query()->findOrFail($id);
 
@@ -79,15 +79,14 @@ final class MonitoringController extends Controller
 
         $fullName = is_string($validated['full_name']) ? trim($validated['full_name']) : '';
 
-        $record->update([
+        $evaluationStore->saveRecord($record, [
             'sheet' => $validated['sheet'] ?? null,
             'full_name' => $fullName,
             'tax_id' => $validated['tax_id'] ?? null,
             'submission_date' => $validated['submission_date'] ?? null,
             'rank' => is_string($validated['rank'] ?? null) ? trim($validated['rank']) : null,
             'award' => $validated['award'] ?? null,
-        ]);
-        $evaluationStore->markStale();
+        ], $evaluator);
 
         return redirect()->route('monitoring.index')->with('status', 'Запис моніторингу оновлено.');
     }

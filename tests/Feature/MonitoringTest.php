@@ -151,6 +151,17 @@ final class MonitoringTest extends TestCase
         $response->assertDontSee('>ІПН<');
     }
 
+    public function test_monitoring_create_and_edit_forms_preserve_table_state(): void
+    {
+        $response = $this->get(route('monitoring.index'));
+
+        $response->assertOk();
+
+        $content = $response->getContent();
+        $this->assertIsString($content);
+        $this->assertSame(2, substr_count($content, 'data-monitoring-save-state'));
+    }
+
     public function test_monitoring_export_status_controls_use_output_elements(): void
     {
         MonitoringRecord::query()->create(['full_name' => 'Особа для експорту']);

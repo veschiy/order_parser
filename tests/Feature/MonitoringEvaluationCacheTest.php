@@ -191,21 +191,134 @@ HTML;
             ->assertJsonPath('data.0.score', 1);
     }
 
-    public function test_refreshes_cached_evaluations_when_a_monitoring_record_changes(): void
+    public function test_refreshes_only_the_cached_evaluation_for_a_changed_monitoring_record(): void
     {
-        $record = MonitoringRecord::query()->create(['full_name' => 'Початкове Ім’я']);
+        $order = Order::query()->create([
+            'number' => '905/2026',
+            'document_url' => 'https://example.com/order-905',
+            'parsed_at' => now(),
+        ]);
+        $changedAwardee = Awardee::query()->create([
+            'order_id' => $order->id,
+            'full_name' => 'Початкове Ім’я',
+        ]);
+        $remainingAwardee = Awardee::query()->create([
+            'order_id' => $order->id,
+            'full_name' => 'Особа Для Збереження',
+        ]);
+        $changedRecord = MonitoringRecord::query()->create(['full_name' => 'Початкове Ім’я']);
+        $remainingRecord = MonitoringRecord::query()->create(['full_name' => 'Особа Для Збереження']);
+
+        $this->getJson(route('monitoring.indexJson'))->assertOk();
+        $generation = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($generation);
+        $generation = (int) $generation;
+
+        Queue::fake();
+
+        $this->put(route('monitoring.update', ['id' => $changedRecord->id]), [
+            'full_name' => 'Оновлене Ім’я',
+        ])->assertRedirect(route('monitoring.index'));
+
+        Queue::assertNothingPushed();
+        $currentGeneration = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($currentGeneration);
+        $this->assertSame($generation, (int) $currentGeneration);
+        $this->assertDatabaseHas('monitoring_evaluations', [
+            'monitoring_record_id' => $changedRecord->id,
+            'generation' => $generation,
+            'score' => 0,
+        ]);
+        $this->assertDatabaseHas('monitoring_evaluations', [
+            'monitoring_record_id' => $remainingRecord->id,
+            'generation' => $generation,
+            'score' => 1,
+        ]);
+        $this->assertDatabaseMissing('monitoring_evaluation_matches', [
+            'monitoring_record_id' => $changedRecord->id,
+            'awardee_id' => $changedAwardee->id,
+        ]);
+        $this->assertDatabaseHas('monitoring_evaluation_matches', [
+            'monitoring_record_id' => $remainingRecord->id,
+            'awardee_id' => $remainingAwardee->id,
+            'generation' => $generation,
+        ]);
 
         $this->getJson(route('monitoring.indexJson'))
             ->assertOk()
-            ->assertJsonPath('data.0.full_name', 'Початкове Ім’я');
+            ->assertJsonPath('evaluationsPending', false);
+    }
+
+    public function test_creating_a_monitoring_record_preserves_the_other_cached_evaluations(): void
+    {
+        $order = Order::query()->create([
+            'number' => '906/2026',
+            'document_url' => 'https://example.com/order-906',
+            'parsed_at' => now(),
+        ]);
+        $awardee = Awardee::query()->create([
+            'order_id' => $order->id,
+            'full_name' => 'Особа Для Збереження',
+        ]);
+        $remainingRecord = MonitoringRecord::query()->create(['full_name' => 'Особа Для Збереження']);
+
+        $this->getJson(route('monitoring.indexJson'))->assertOk();
+        $generation = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($generation);
+        $generation = (int) $generation;
+
+        Queue::fake();
+
+        $this->post(route('monitoring.store'), [
+            'full_name' => 'Нова Особа',
+        ])->assertRedirect(route('monitoring.index'));
+
+        Queue::assertNothingPushed();
+        $currentGeneration = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($currentGeneration);
+        $this->assertSame($generation, (int) $currentGeneration);
+        $newRecord = MonitoringRecord::query()->where('full_name', 'Нова Особа')->firstOrFail();
+        $this->assertDatabaseHas('monitoring_evaluations', [
+            'monitoring_record_id' => $newRecord->id,
+            'generation' => $generation,
+            'score' => 0,
+        ]);
+        $this->assertDatabaseHas('monitoring_evaluations', [
+            'monitoring_record_id' => $remainingRecord->id,
+            'generation' => $generation,
+            'score' => 1,
+        ]);
+        $this->assertDatabaseHas('monitoring_evaluation_matches', [
+            'monitoring_record_id' => $remainingRecord->id,
+            'awardee_id' => $awardee->id,
+            'generation' => $generation,
+        ]);
+
+        $this->getJson(route('monitoring.indexJson'))
+            ->assertOk()
+            ->assertJsonPath('evaluationsPending', false);
+    }
+
+    public function test_saving_a_monitoring_record_queues_a_rebuild_when_evaluations_are_pending(): void
+    {
+        $record = MonitoringRecord::query()->create(['full_name' => 'Початкове Ім’я']);
+        $generation = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($generation);
+
+        Queue::fake();
 
         $this->put(route('monitoring.update', ['id' => $record->id]), [
             'full_name' => 'Оновлене Ім’я',
         ])->assertRedirect(route('monitoring.index'));
 
-        $this->getJson(route('monitoring.indexJson'))
-            ->assertOk()
-            ->assertJsonPath('data.0.full_name', 'Оновлене Ім’я');
+        Queue::assertPushed(RebuildMonitoringEvaluations::class);
+        $currentGeneration = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($currentGeneration);
+        $this->assertSame((int) $generation + 1, (int) $currentGeneration);
+        $this->assertDatabaseHas('monitoring_evaluation_states', [
+            'id' => 1,
+            'job_queued' => true,
+        ]);
     }
 
     public function test_deleting_a_record_preserves_the_other_cached_evaluations(): void

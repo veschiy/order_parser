@@ -52,6 +52,79 @@ export class AjaxTable {
         return this.load();
     }
 
+    getState() {
+        return {
+            currentPage: this.currentPage,
+            currentSort: this.currentSort,
+            currentDirection: this.currentDirection,
+            defaultParams: { ...this.defaultParams },
+            columnFilters: Object.fromEntries(
+                Object.entries(this.columnFilters).map(([columnIndex, values]) => [columnIndex, Array.from(values)]),
+            ),
+        };
+    }
+
+    restoreState(state) {
+        if (typeof state !== 'object' || state === null || Array.isArray(state)) {
+            return;
+        }
+
+        this.restorePagination(state);
+        this.restoreSort(state);
+        this.restoreDefaultParams(state);
+        this.restoreColumnFilters(state);
+        this.updateFilterButtons();
+        this.restoreSortIcon();
+    }
+
+    restorePagination(state) {
+        if (Number.isSafeInteger(state.currentPage) && state.currentPage > 0) {
+            this.currentPage = state.currentPage;
+        }
+    }
+
+    restoreSort(state) {
+        if (state.currentSort === null || typeof state.currentSort === 'string') {
+            this.currentSort = state.currentSort;
+        }
+
+        if (state.currentDirection === 'asc' || state.currentDirection === 'desc') {
+            this.currentDirection = state.currentDirection;
+        }
+    }
+
+    restoreDefaultParams(state) {
+        if (typeof state.defaultParams === 'object' && state.defaultParams !== null && !Array.isArray(state.defaultParams)) {
+            this.defaultParams = Object.fromEntries(
+                Object.entries(state.defaultParams).filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value)),
+            );
+        }
+    }
+
+    restoreColumnFilters(state) {
+        this.columnFilters = {};
+        if (typeof state.columnFilters === 'object' && state.columnFilters !== null && !Array.isArray(state.columnFilters)) {
+            for (const [columnIndex, values] of Object.entries(state.columnFilters)) {
+                if (!Object.hasOwn(this.filterColumnMap, columnIndex) || !Array.isArray(values) || !values.every((value) => typeof value === 'string')) {
+                    continue;
+                }
+
+                this.columnFilters[columnIndex] = new Set(values);
+            }
+        }
+    }
+
+    restoreSortIcon() {
+        if (!this.currentSort) {
+            return;
+        }
+
+        const sortColumn = Object.entries(this.getSortColumnMap()).find(([, column]) => column === this.currentSort);
+        if (sortColumn) {
+            this.updateSortIcons(Number.parseInt(sortColumn[0], 10));
+        }
+    }
+
     buildParams(overrides = {}) {
         const params = {
             ...this.defaultParams,
@@ -726,7 +799,7 @@ export class AjaxTable {
             // all values are selected, the icon should be dull (no filtering).
             let isActive = false;
             if (filterSet !== undefined) {
-                isActive = filterSet.size === 0 || filterSet.size < (allValues?.size ?? 0);
+                isActive = filterSet.size === 0 || allValues === undefined || filterSet.size < allValues.size;
             }
             // else: no filter entry — not active (dull icon, all shown)
 

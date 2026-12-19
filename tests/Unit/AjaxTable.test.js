@@ -3,7 +3,12 @@ import { test } from 'node:test';
 import { renderAwardeeRow } from '../../resources/js/awardees-table.js';
 import { AjaxTable } from '../../resources/js/ajax-table.js';
 import { escapeHtml } from '../../resources/js/html.js';
-import { deleteMonitoringRecord, renderMonitoringRow } from '../../resources/js/monitoring-table.js';
+import {
+    deleteMonitoringRecord,
+    renderMonitoringRow,
+    restoreMonitoringTableState,
+    saveMonitoringTableState,
+} from '../../resources/js/monitoring-table.js';
 import { renderOrderRow } from '../../resources/js/orders-table.js';
 import { renderSearchRow } from '../../resources/js/search-table.js';
 
@@ -139,6 +144,62 @@ test('monitoring record deletion reloads rows without resetting the table state'
         assert.deepEqual(ajaxTable.defaultParams, state.defaultParams);
     } finally {
         globalThis.fetch = originalFetch;
+    }
+});
+
+test('monitoring table state survives create and edit form navigation', () => {
+    const originalSessionStorage = globalThis.sessionStorage;
+    const storage = new Map();
+    const state = {
+        currentPage: 3,
+        currentSort: 'award',
+        currentDirection: 'desc',
+        columnFilters: { 4: new Set(['medal', 'honor']) },
+        defaultParams: { q: 'person' },
+    };
+    const originalTable = Object.create(AjaxTable.prototype);
+    Object.assign(originalTable, state);
+
+    const restoredTable = Object.create(AjaxTable.prototype);
+    Object.assign(restoredTable, {
+        currentPage: 1,
+        currentSort: null,
+        currentDirection: 'asc',
+        columnFilters: {},
+        filterColumnMap: { 4: 'award' },
+        defaultParams: {},
+        updateFilterButtons() {},
+        updateSortIcons() {},
+    });
+    globalThis.sessionStorage = {
+        getItem: (key) => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, value),
+        removeItem: (key) => storage.delete(key),
+    };
+
+    try {
+        saveMonitoringTableState(originalTable);
+        restoreMonitoringTableState(restoredTable);
+
+        assert.equal(restoredTable.currentPage, state.currentPage);
+        assert.equal(restoredTable.currentSort, state.currentSort);
+        assert.equal(restoredTable.currentDirection, state.currentDirection);
+        assert.deepEqual(restoredTable.columnFilters, state.columnFilters);
+        assert.deepEqual(restoredTable.defaultParams, state.defaultParams);
+        assert.deepEqual(restoredTable.buildParams(), {
+            q: 'person',
+            page: 3,
+            sort: 'award',
+            direction: 'desc',
+            filters: ['award:medal,honor'],
+        });
+        assert.equal(storage.size, 0);
+    } finally {
+        if (originalSessionStorage === undefined) {
+            delete globalThis.sessionStorage;
+        } else {
+            globalThis.sessionStorage = originalSessionStorage;
+        }
     }
 });
 

@@ -20,15 +20,33 @@ final class MonitoringEvaluationStore
 
     public function markStale(): void
     {
-        $shouldDispatch = DB::transaction(function (): bool {
-            DB::table('monitoring_evaluation_states')
-                ->where('id', self::STATE_ID)
-                ->increment('generation');
+        $shouldDispatch = DB::transaction(fn (): bool => $this->incrementGenerationAndQueue());
 
-            return DB::table('monitoring_evaluation_states')
-                ->where('id', self::STATE_ID)
-                ->where('job_queued', false)
-                ->update(['job_queued' => true]) > 0;
+        if ($shouldDispatch) {
+            $this->dispatchRebuild();
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    public function saveRecord(MonitoringRecord $record, array $attributes, MonitoringEvaluator $evaluator): void
+    {
+        $shouldDispatch = DB::transaction(function () use ($record, $attributes, $evaluator): bool {
+            $state = $this->lockedState();
+            $cacheIsComplete = $this->cacheIsComplete($state);
+            $generation = $this->integerValue($state->generation);
+
+            $record->fill($attributes);
+            $record->save();
+
+            if ($cacheIsComplete) {
+                $this->replaceRecordEvaluation($record, $generation, $evaluator);
+
+                return false;
+            }
+
+            return $this->incrementGenerationAndQueue();
         });
 
         if ($shouldDispatch) {
@@ -39,19 +57,8 @@ final class MonitoringEvaluationStore
     public function deleteRecord(MonitoringRecord $record): void
     {
         $shouldDispatch = DB::transaction(function () use ($record): bool {
-            $state = DB::table('monitoring_evaluation_states')
-                ->where('id', self::STATE_ID)
-                ->lockForUpdate()
-                ->first();
-
-            if ($state === null) {
-                throw new MonitoringEvaluationException('Monitoring evaluation state has not been initialized.');
-            }
-
-            $generation = $this->integerValue($state->generation);
-            $cacheIsComplete = $this->integerValue($state->completed_generation) === $generation
-                && DB::table('monitoring_evaluations')->where('generation', $generation)->count()
-                    === MonitoringRecord::query()->count();
+            $state = $this->lockedState();
+            $cacheIsComplete = $this->cacheIsComplete($state);
 
             $record->delete();
 
@@ -59,14 +66,7 @@ final class MonitoringEvaluationStore
                 return false;
             }
 
-            DB::table('monitoring_evaluation_states')
-                ->where('id', self::STATE_ID)
-                ->increment('generation');
-
-            return DB::table('monitoring_evaluation_states')
-                ->where('id', self::STATE_ID)
-                ->where('job_queued', false)
-                ->update(['job_queued' => true]) > 0;
+            return $this->incrementGenerationAndQueue();
         });
 
         if ($shouldDispatch) {
@@ -206,6 +206,50 @@ final class MonitoringEvaluationStore
 
         $this->insertInBatches('monitoring_evaluations', $evaluationRows);
         $this->insertInBatches('monitoring_evaluation_matches', $matchRows);
+    }
+
+    private function replaceRecordEvaluation(MonitoringRecord $record, int $generation, MonitoringEvaluator $evaluator): void
+    {
+        $recordId = $this->modelId($record);
+        DB::table('monitoring_evaluation_matches')->where('monitoring_record_id', $recordId)->delete();
+        DB::table('monitoring_evaluations')->where('monitoring_record_id', $recordId)->delete();
+
+        $this->persistEvaluationRows($generation, $evaluator->evaluateAll([$record]));
+    }
+
+    private function incrementGenerationAndQueue(): bool
+    {
+        DB::table('monitoring_evaluation_states')
+            ->where('id', self::STATE_ID)
+            ->increment('generation');
+
+        return DB::table('monitoring_evaluation_states')
+            ->where('id', self::STATE_ID)
+            ->where('job_queued', false)
+            ->update(['job_queued' => true]) > 0;
+    }
+
+    private function cacheIsComplete(stdClass $state): bool
+    {
+        $generation = $this->integerValue($state->generation);
+
+        return $this->integerValue($state->completed_generation) === $generation
+            && DB::table('monitoring_evaluations')->where('generation', $generation)->count()
+                === MonitoringRecord::query()->count();
+    }
+
+    private function lockedState(): stdClass
+    {
+        $state = DB::table('monitoring_evaluation_states')
+            ->where('id', self::STATE_ID)
+            ->lockForUpdate()
+            ->first();
+
+        if ($state === null) {
+            throw new MonitoringEvaluationException('Monitoring evaluation state has not been initialized.');
+        }
+
+        return $state;
     }
 
     /**

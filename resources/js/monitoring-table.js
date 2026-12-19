@@ -2,6 +2,36 @@ import { AjaxTable } from './ajax-table.js';
 import { escapeHtml } from './html.js';
 
 const activeMonitoringDeletions = new WeakSet();
+const monitoringTableStateKey = 'monitoringTableState';
+
+export function saveMonitoringTableState(ajaxTable) {
+    try {
+        globalThis.sessionStorage?.setItem(monitoringTableStateKey, JSON.stringify(ajaxTable.getState()));
+    } catch {
+        // Continue with the normal form submission if browser storage is unavailable.
+    }
+}
+
+export function restoreMonitoringTableState(ajaxTable) {
+    let serializedState;
+
+    try {
+        serializedState = globalThis.sessionStorage?.getItem(monitoringTableStateKey);
+        globalThis.sessionStorage?.removeItem(monitoringTableStateKey);
+    } catch {
+        return;
+    }
+
+    if (!serializedState) {
+        return;
+    }
+
+    try {
+        ajaxTable.restoreState(JSON.parse(serializedState));
+    } catch {
+        // Ignore invalid or outdated saved state and use the default table state.
+    }
+}
 
 export function renderMonitoringRow(row, csrfToken = '') {
     const id = escapeHtml(row.id);
@@ -107,6 +137,7 @@ globalThis.document?.addEventListener('DOMContentLoaded', () => {
 
     const searchInput = document.getElementById('monitoringSearchInput');
     const currentSearch = searchInput?.value || '';
+    const resetLink = document.getElementById('monitoringSearchReset');
     let pendingEvaluationRefreshTimer = null;
 
     const ajaxTable = new AjaxTable('monitoringTable', {
@@ -159,6 +190,14 @@ globalThis.document?.addEventListener('DOMContentLoaded', () => {
             };
         },
     });
+    restoreMonitoringTableState(ajaxTable);
+    if (searchInput) {
+        searchInput.value = typeof ajaxTable.defaultParams.q === 'string' ? ajaxTable.defaultParams.q : '';
+    }
+    resetLink?.classList.toggle('hidden', !searchInput?.value);
+    document.querySelectorAll('form[data-monitoring-save-state]').forEach((form) => {
+        form.addEventListener('submit', () => saveMonitoringTableState(ajaxTable));
+    });
     void ajaxTable.initialize();
 
     document.addEventListener('submit', (event) => {
@@ -191,7 +230,6 @@ globalThis.document?.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    const resetLink = document.getElementById('monitoringSearchReset');
     if (resetLink) {
         resetLink.addEventListener('click', (e) => {
             e.preventDefault();
