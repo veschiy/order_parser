@@ -201,7 +201,7 @@
                 </form>
             </div>
 
-            <output id="monitoringEvaluationStatus" class="hidden mb-3 rounded-xl border border-amber-700/50 bg-amber-950/30 px-4 py-3 text-sm text-amber-200" aria-live="polite">
+            <output id="monitoringEvaluationStatus" class="hidden mb-3 block rounded-xl border border-amber-700/50 bg-amber-950/30 px-4 py-3 text-sm text-amber-200" aria-live="polite">
                 Оцінювання оновлюється у фоновому режимі. Фільтри за балом і указом оновляться після завершення обробки.
             </output>
 
