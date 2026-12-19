@@ -150,6 +150,21 @@ test('confirmation dialog submits the pending form after approval', () => {
     assert.equal(form.submissions, 1);
 });
 
+test('confirmation dialog marks the approved form while it submits', () => {
+    const confirmation = createDialog();
+    let confirmedDuringSubmit = false;
+    const form = new Form((event) => {
+        confirmedDuringSubmit = event.target.dataset.confirmedSubmit === 'true';
+        confirmation.submit(event.target);
+    });
+
+    confirmation.submit(form);
+    confirmation.confirm();
+
+    assert.equal(confirmedDuringSubmit, true);
+    assert.equal(form.dataset.confirmedSubmit, undefined);
+});
+
 test('confirmation dialog intercepts dynamically rendered delete buttons without confirmation attributes', () => {
     const confirmation = createDialog();
     const form = new Form((event) => confirmation.submit(event.target), null);

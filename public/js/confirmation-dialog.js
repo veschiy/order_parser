@@ -89,6 +89,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         formBeingConfirmed = form;
+        form.dataset.confirmedSubmit = 'true';
 
         try {
             if ((submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) && submitter.form === form) {
@@ -97,6 +98,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 form.requestSubmit();
             }
         } finally {
+            delete form.dataset.confirmedSubmit;
             formBeingConfirmed = null;
         }
     });

@@ -92,12 +92,14 @@ final class MonitoringController extends Controller
         return redirect()->route('monitoring.index')->with('status', 'Запис моніторингу оновлено.');
     }
 
-    public function destroy(MonitoringEvaluationStore $evaluationStore, int $id): RedirectResponse
+    public function destroy(Request $request, MonitoringEvaluationStore $evaluationStore, int $id): JsonResponse|RedirectResponse
     {
         $record = MonitoringRecord::query()->findOrFail($id);
-        $record->delete();
+        $evaluationStore->deleteRecord($record);
 
-        $evaluationStore->markStale();
+        if ($request->expectsJson()) {
+            return response()->json(['success' => true]);
+        }
 
         return redirect()->route('monitoring.index')->with('status', 'Запис моніторингу видалено.');
     }

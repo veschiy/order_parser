@@ -23,6 +23,7 @@ export class AjaxTable {
         this.currentSort = config.defaultSort || null;
         this.currentDirection = config.defaultDirection || 'asc';
         this.isLoading = false;
+        this.pendingLoad = null;
         this.allData = [];
 
         // Column filters: colIndex => Set of selected values
@@ -119,41 +120,63 @@ export class AjaxTable {
         this.isLoading = true;
         this.showLoading();
 
+        const pendingLoad = (async () => {
+            try {
+                const params = this.buildParams(overrides);
+                const url = this.buildUrl(params);
+
+                const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+                const response = await fetch(url, {
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': csrfToken,
+                    },
+                });
+
+                if (!response.ok) {
+                    throw new Error('Network response was not ok');
+                }
+
+                const json = await response.json();
+                this.allData = Array.isArray(json.data) ? json.data : [];
+
+                // Cache distinct values from the main JSON response
+                if (Array.isArray(json.distinctMatches)) {
+                    this.cachedDistinctValues.matches = json.distinctMatches;
+                }
+
+                this.render(this.allData, json.pagination || {});
+
+                if (this.onLoad) {
+                    this.onLoad(json);
+                }
+            } catch (error) {
+                console.error('AjaxTable load error:', error);
+            }
+        })();
+        this.pendingLoad = pendingLoad;
+
         try {
-            const params = this.buildParams(overrides);
-            const url = this.buildUrl(params);
-
-            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
-            const response = await fetch(url, {
-                headers: {
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': csrfToken,
-                },
-            });
-
-            if (!response.ok) {
-                throw new Error('Network response was not ok');
-            }
-
-            const json = await response.json();
-            this.allData = Array.isArray(json.data) ? json.data : [];
-
-            // Cache distinct values from the main JSON response
-            if (Array.isArray(json.distinctMatches)) {
-                this.cachedDistinctValues.matches = json.distinctMatches;
-            }
-
-            this.render(this.allData, json.pagination || {});
-
-            if (this.onLoad) {
-                this.onLoad(json);
-            }
-        } catch (error) {
-            console.error('AjaxTable load error:', error);
+            await pendingLoad;
         } finally {
             this.isLoading = false;
             this.hideLoading();
+            if (this.pendingLoad === pendingLoad) {
+                this.pendingLoad = null;
+            }
         }
+    }
+
+    async reload() {
+        const pendingLoad = this.pendingLoad;
+        if (pendingLoad !== null) {
+            await pendingLoad;
+            if (this.pendingLoad !== null) {
+                return this.reload();
+            }
+        }
+
+        return this.load();
     }
 
     render(data, pagination) {

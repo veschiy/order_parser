@@ -208,6 +208,88 @@ HTML;
             ->assertJsonPath('data.0.full_name', 'Оновлене Ім’я');
     }
 
+    public function test_deleting_a_record_preserves_the_other_cached_evaluations(): void
+    {
+        $order = Order::query()->create([
+            'number' => '903/2026',
+            'document_url' => 'https://example.com/order-903',
+            'parsed_at' => now(),
+        ]);
+        $awardee = Awardee::query()->create([
+            'order_id' => $order->id,
+            'full_name' => 'Особа Для Кешу',
+        ]);
+        $deletedRecord = MonitoringRecord::query()->create(['full_name' => 'Особа Для Кешу']);
+        $remainingRecord = MonitoringRecord::query()->create(['full_name' => 'Особа Для Кешу']);
+
+        $this->getJson(route('monitoring.indexJson'))->assertOk();
+
+        $generation = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($generation);
+        $generation = (int) $generation;
+        $this->assertDatabaseCount('monitoring_evaluations', 2);
+        $this->assertDatabaseCount('monitoring_evaluation_matches', 2);
+
+        Queue::fake();
+
+        $this->deleteJson(route('monitoring.destroy', $deletedRecord->id))
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        Queue::assertNothingPushed();
+        $currentGeneration = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($currentGeneration);
+        $this->assertSame($generation, (int) $currentGeneration);
+        $this->assertDatabaseMissing('monitoring_evaluations', ['monitoring_record_id' => $deletedRecord->id]);
+        $this->assertDatabaseHas('monitoring_evaluations', ['monitoring_record_id' => $remainingRecord->id]);
+        $this->assertDatabaseMissing('monitoring_evaluation_matches', [
+            'monitoring_record_id' => $deletedRecord->id,
+            'awardee_id' => $awardee->id,
+        ]);
+        $this->assertDatabaseHas('monitoring_evaluation_matches', [
+            'monitoring_record_id' => $remainingRecord->id,
+            'awardee_id' => $awardee->id,
+        ]);
+
+        $this->getJson(route('monitoring.indexJson'))
+            ->assertOk()
+            ->assertJsonPath('evaluationsPending', false)
+            ->assertJsonPath('pagination.total', 1)
+            ->assertJsonPath('data.0.id', $remainingRecord->id)
+            ->assertJsonPath('data.0.score', 1);
+    }
+
+    public function test_deleting_a_record_keeps_a_rebuild_queued_when_evaluations_are_pending(): void
+    {
+        config(['queue.default' => 'database']);
+        Queue::fake();
+        $record = MonitoringRecord::query()->create(['full_name' => 'Видалити До Оцінювання']);
+        MonitoringRecord::query()->create(['full_name' => 'Залишити До Оцінювання']);
+
+        $this->getJson(route('monitoring.indexJson'))
+            ->assertOk()
+            ->assertJsonPath('evaluationsPending', true);
+
+        $this->deleteJson(route('monitoring.destroy', $record->id))
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        Queue::assertPushed(RebuildMonitoringEvaluations::class, 1);
+        $generation = DB::table('monitoring_evaluation_states')->value('generation');
+        $this->assertIsNumeric($generation);
+        $this->assertSame(2, (int) $generation);
+
+        $completedGeneration = DB::table('monitoring_evaluation_states')->value('completed_generation');
+        $this->assertIsNumeric($completedGeneration);
+        $this->assertSame(0, (int) $completedGeneration);
+        $this->assertTrue((bool) DB::table('monitoring_evaluation_states')->value('job_queued'));
+
+        $this->getJson(route('monitoring.indexJson'))
+            ->assertOk()
+            ->assertJsonPath('evaluationsPending', true)
+            ->assertJsonPath('data.0.evaluation_pending', true);
+    }
+
     public function test_includes_manually_added_monitoring_records_after_the_cache_is_warmed(): void
     {
         MonitoringRecord::query()->create(['full_name' => 'Початкова Особа']);

@@ -36,6 +36,44 @@ final class MonitoringEvaluationStore
         }
     }
 
+    public function deleteRecord(MonitoringRecord $record): void
+    {
+        $shouldDispatch = DB::transaction(function () use ($record): bool {
+            $state = DB::table('monitoring_evaluation_states')
+                ->where('id', self::STATE_ID)
+                ->lockForUpdate()
+                ->first();
+
+            if ($state === null) {
+                throw new MonitoringEvaluationException('Monitoring evaluation state has not been initialized.');
+            }
+
+            $generation = $this->integerValue($state->generation);
+            $cacheIsComplete = $this->integerValue($state->completed_generation) === $generation
+                && DB::table('monitoring_evaluations')->where('generation', $generation)->count()
+                    === MonitoringRecord::query()->count();
+
+            $record->delete();
+
+            if ($cacheIsComplete) {
+                return false;
+            }
+
+            DB::table('monitoring_evaluation_states')
+                ->where('id', self::STATE_ID)
+                ->increment('generation');
+
+            return DB::table('monitoring_evaluation_states')
+                ->where('id', self::STATE_ID)
+                ->where('job_queued', false)
+                ->update(['job_queued' => true]) > 0;
+        });
+
+        if ($shouldDispatch) {
+            $this->dispatchRebuild();
+        }
+    }
+
     public function ensureRebuildQueued(): void
     {
         $shouldDispatch = DB::transaction(function (): bool {

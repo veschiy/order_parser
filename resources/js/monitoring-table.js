@@ -1,6 +1,8 @@
 import { AjaxTable } from './ajax-table.js';
 import { escapeHtml } from './html.js';
 
+const activeMonitoringDeletions = new WeakSet();
+
 export function renderMonitoringRow(row, csrfToken = '') {
     const id = escapeHtml(row.id);
     const sheet = escapeHtml(row.sheet || '—');
@@ -58,7 +60,7 @@ export function renderMonitoringRow(row, csrfToken = '') {
                     >
                         Редагувати
                     </button>
-                    <form method="POST" action="/monitoring/${id}" data-confirm="Видалити цей запис?" class="inline">
+                    <form method="POST" action="/monitoring/${id}" data-confirm="Видалити цей запис?" data-monitoring-delete class="inline">
                         <input type="hidden" name="_token" value="${escapedCsrfToken}">
                         <input type="hidden" name="_method" value="DELETE">
                         <button type="submit" class="rounded-lg border border-rose-900/60 px-2 py-1 text-xs text-rose-400 hover:bg-rose-950/50">
@@ -68,6 +70,34 @@ export function renderMonitoringRow(row, csrfToken = '') {
                 </div>
             </td>
         </tr>`;
+}
+
+export async function deleteMonitoringRecord(form, ajaxTable) {
+    if (activeMonitoringDeletions.has(ajaxTable)) {
+        return;
+    }
+
+    activeMonitoringDeletions.add(ajaxTable);
+
+    try {
+        const csrfToken = form.querySelector('input[name="_token"]')?.value || '';
+        const response = await fetch(form.action, {
+            method: 'DELETE',
+            headers: {
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+        });
+
+        if (!response.ok) {
+            throw new Error('Monitoring record deletion failed');
+        }
+
+        await ajaxTable.reload();
+    } finally {
+        activeMonitoringDeletions.delete(ajaxTable);
+    }
 }
 
 globalThis.document?.addEventListener('DOMContentLoaded', () => {
@@ -130,6 +160,20 @@ globalThis.document?.addEventListener('DOMContentLoaded', () => {
         },
     });
     void ajaxTable.initialize();
+
+    document.addEventListener('submit', (event) => {
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)
+            || !form.matches('#monitoringTable form[data-monitoring-delete]')
+            || form.dataset.confirmedSubmit !== 'true') {
+            return;
+        }
+
+        event.preventDefault();
+        void deleteMonitoringRecord(form, ajaxTable).catch((error) => {
+            console.error('Monitoring record deletion failed:', error);
+        });
+    });
 
     const searchForm = document.getElementById('monitoringSearchForm');
     if (searchForm) {

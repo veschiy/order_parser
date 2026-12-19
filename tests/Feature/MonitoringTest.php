@@ -175,9 +175,7 @@ final class MonitoringTest extends TestCase
             $this->get(route('monitoring.index'))->assertOk()->assertSeeHtml('http://localhost:5173/@vite/client')->assertSeeHtml('http://localhost:5173/resources/js/app.js');
         } finally {
             if ($previousHotFileContents === null) {
-                if (is_file($hotFilePath)) {
-                    unlink($hotFilePath);
-                }
+                unlink($hotFilePath);
             } else {
                 file_put_contents($hotFilePath, $previousHotFileContents);
             }
@@ -337,6 +335,18 @@ CSV;
         $this->assertDatabaseMissing('monitoring_records', [
             'id' => $record->id,
         ]);
+    }
+
+    public function test_ajax_delete_does_not_redirect_to_the_clear_route(): void
+    {
+        $record = MonitoringRecord::query()->create(['full_name' => 'Видалити Мене']);
+        $otherRecord = MonitoringRecord::query()->create(['full_name' => 'Залишити Мене']);
+
+        $response = $this->deleteJson(route('monitoring.destroy', $record->id));
+
+        $response->assertOk()->assertJson(['success' => true]);
+        $this->assertDatabaseMissing('monitoring_records', ['id' => $record->id]);
+        $this->assertDatabaseHas('monitoring_records', ['id' => $otherRecord->id]);
     }
 
     public function test_can_clear_all_monitoring_records(): void
