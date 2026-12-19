@@ -1,9 +1,9 @@
 {
-    "name": "nativephp",
-    "version": "2.0.0",
-    "description": "A NativePHP Electron application",
+    "name": "order-parser",
+    "version": "2.0.2",
+    "description": "",
     "main": "./out/main/index.js",
-    "author": "NativePHP",
+    "author": null,
     "homepage": "https://nativephp.com",
     "type": "module",
     "engines": {
