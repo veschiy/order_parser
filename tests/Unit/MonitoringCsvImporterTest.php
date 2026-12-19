@@ -6,7 +6,9 @@ namespace Tests\Unit;
 
 use App\Models\MonitoringRecord;
 use App\Services\Monitoring\MonitoringCsvImporter;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 final class MonitoringCsvImporterTest extends TestCase
@@ -45,6 +47,30 @@ CSV;
         $this->assertNull($second->tax_id); // Tax ID is skipped
         $this->assertSame('2026-11-01', $second->submission_date?->format('Y-m-d'));
         $this->assertSame('медаль «Захиснику Вітчизни»', $second->award);
+    }
+
+    public function test_imports_large_csv_using_batched_inserts(): void
+    {
+        $rows = ['Аркуш,ПІБ,ІПН,Дата подання,Нагорода'];
+        for ($index = 0; $index < 10_000; $index++) {
+            $rows[] = "Аркуш,Ім'я $index,,,Нагорода";
+        }
+
+        $insertQueryCount = 0;
+        DB::listen(function (QueryExecuted $query) use (&$insertQueryCount): void {
+            if (str_starts_with(strtolower($query->sql), 'insert into "monitoring_records"')) {
+                $insertQueryCount++;
+            }
+        });
+
+        $count = $this->importer->import(implode("\n", $rows));
+
+        $this->assertSame(10_000, $count);
+        $this->assertDatabaseCount('monitoring_records', 10_000);
+        $this->assertLessThanOrEqual(100, $insertQueryCount);
+
+        $this->assertDatabaseMissing('monitoring_records', ['created_at' => null]);
+        $this->assertDatabaseMissing('monitoring_records', ['updated_at' => null]);
     }
 
     public function test_imports_csv_with_semicolon_and_without_headers(): void

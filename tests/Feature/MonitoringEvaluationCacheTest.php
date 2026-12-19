@@ -4,34 +4,26 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Jobs\RebuildMonitoringEvaluations;
 use App\Models\Awardee;
 use App\Models\MonitoringRecord;
 use App\Models\Order;
 use App\Services\Monitoring\MonitoringEvaluation;
-use App\Services\Monitoring\MonitoringEvaluationCache;
 use App\Services\Monitoring\MonitoringEvaluator;
 use App\Services\Parsers\AwardsParserService;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 final class MonitoringEvaluationCacheTest extends TestCase
 {
     use RefreshDatabase;
 
-    protected function setUp(): void
-    {
-        parent::setUp();
-
-        config(['cache.default' => 'database']);
-        Cache::flush();
-    }
-
-    public function test_reuses_full_evaluations_across_filtered_pages_and_match_options(): void
+    public function test_reuses_persisted_evaluations_across_filtered_pages_and_match_options(): void
     {
         $order = Order::query()->create([
             'number' => '901/2026',
@@ -82,27 +74,43 @@ final class MonitoringEvaluationCacheTest extends TestCase
         $this->assertSame(1, $awardeeSelectQueries);
     }
 
-    public function test_restores_a_null_best_match_for_null_or_out_of_range_cached_indexes(): void
+    public function test_uses_database_pagination_after_evaluations_are_warm(): void
     {
-        $record = MonitoringRecord::query()->create(['full_name' => 'Cache Restore Person']);
-        $cache = app(MonitoringEvaluationCache::class);
-
-        foreach ([null, 4] as $bestMatchIndex) {
-            $version = 'best-match-'.($bestMatchIndex ?? 'null');
-            Cache::forever('monitoring.evaluations.version', $version);
-            Cache::put('monitoring.evaluations.snapshot.'.$version, [
-                $record->id => [
-                    'score' => 0,
-                    'matches' => [],
-                    'bestMatchIndex' => $bestMatchIndex,
-                ],
-            ], 3600);
-
-            $evaluation = $cache->forRecords([$record])->first();
-
-            $this->assertInstanceOf(MonitoringEvaluation::class, $evaluation);
-            $this->assertNull($evaluation->bestMatch);
+        for ($index = 1; $index <= 20; $index++) {
+            MonitoringRecord::query()->create(['full_name' => 'Особа '.$index]);
         }
+
+        $this->getJson(route('monitoring.indexJson', ['perPage' => 5]))->assertOk();
+
+        $recordQueries = [];
+        DB::listen(function (QueryExecuted $query) use (&$recordQueries): void {
+            $sql = strtolower(ltrim($query->sql));
+
+            if (str_starts_with($sql, 'select')
+                && str_contains($sql, 'from "monitoring_records"')
+                && ! str_contains($sql, 'count(')) {
+                $recordQueries[] = $sql;
+            }
+        });
+
+        $this->getJson(route('monitoring.indexJson', ['page' => 1, 'perPage' => 5]))->assertOk();
+
+        $this->assertNotEmpty($recordQueries);
+        $this->assertStringContainsString('limit 5', (string) end($recordQueries));
+    }
+
+    public function test_queues_background_rebuild_and_marks_rows_pending(): void
+    {
+        config(['queue.default' => 'database']);
+        Queue::fake();
+        MonitoringRecord::query()->create(['full_name' => 'Pending Evaluation']);
+
+        $this->getJson(route('monitoring.indexJson'))
+            ->assertOk()
+            ->assertJsonPath('evaluationsPending', true)
+            ->assertJsonPath('data.0.evaluation_pending', true);
+
+        Queue::assertPushedOn('monitoring', RebuildMonitoringEvaluations::class);
     }
 
     public function test_evaluates_awardees_in_bounded_batches(): void

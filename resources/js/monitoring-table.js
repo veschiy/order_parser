@@ -15,7 +15,7 @@ export function renderMonitoringRow(row, csrfToken = '') {
     const score = escapeHtml(row.score);
     const matchesSummary = escapeHtml(row.matchesSummary);
     const escapedCsrfToken = escapeHtml(csrfToken);
-    const scoreBadge = getScoreBadge(row.score);
+    const scoreBadge = row.evaluation_pending ? getPendingScoreBadge() : getScoreBadge(row.score);
     const matchesHtml = renderMatches(row);
 
     return `
@@ -77,6 +77,7 @@ globalThis.document?.addEventListener('DOMContentLoaded', () => {
 
     const searchInput = document.getElementById('monitoringSearchInput');
     const currentSearch = searchInput?.value || '';
+    let pendingEvaluationRefreshTimer = null;
 
     const ajaxTable = new AjaxTable('monitoringTable', {
         url: '/monitoring/json',
@@ -101,6 +102,20 @@ globalThis.document?.addEventListener('DOMContentLoaded', () => {
         },
         renderComplete() {
             initMonitoringEditModal();
+        },
+        onLoad(response) {
+            const evaluationStatus = document.getElementById('monitoringEvaluationStatus');
+            evaluationStatus?.classList.toggle('hidden', !response.evaluationsPending);
+
+            if (response.evaluationsPending && pendingEvaluationRefreshTimer === null) {
+                pendingEvaluationRefreshTimer = globalThis.setTimeout(() => {
+                    pendingEvaluationRefreshTimer = null;
+                    void ajaxTable.load();
+                }, 10000);
+            } else if (!response.evaluationsPending && pendingEvaluationRefreshTimer !== null) {
+                globalThis.clearTimeout(pendingEvaluationRefreshTimer);
+                pendingEvaluationRefreshTimer = null;
+            }
         },
         getSortColumnMap() {
             return {
@@ -190,7 +205,15 @@ function getScoreBadge(score) {
     return `<span class="inline-flex items-center rounded-full bg-emerald-950/80 border border-emerald-600/60 px-2.5 py-1 text-xs font-bold text-emerald-300" title="ПІБ + звання + Нагорода + Дата (максимум, +4 бали)">${escapeHtml(score)}</span>`;
 }
 
+function getPendingScoreBadge() {
+    return '<span class="inline-flex items-center rounded-full bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-400" title="Оцінювання очікує на обробку">…</span>';
+}
+
 function renderMatches(row) {
+    if (row.evaluation_pending) {
+        return '<span class="text-slate-500">Оцінювання очікує на обробку</span>';
+    }
+
     if (!row.matches || row.matches.length === 0) {
         return '<span class="text-slate-500">Не знайдено</span>';
     }

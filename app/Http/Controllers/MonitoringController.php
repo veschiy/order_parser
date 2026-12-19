@@ -7,7 +7,7 @@ namespace App\Http\Controllers;
 use App\Models\MonitoringRecord;
 use App\Services\Monitoring\MonitoringCsvExportService;
 use App\Services\Monitoring\MonitoringCsvImporter;
-use App\Services\Monitoring\MonitoringEvaluationCache;
+use App\Services\Monitoring\MonitoringEvaluationStore;
 use App\Services\Monitoring\MonitoringQueryService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -38,7 +38,7 @@ final class MonitoringController extends Controller
         ]);
     }
 
-    public function store(Request $request, MonitoringEvaluationCache $evaluationCache): RedirectResponse
+    public function store(Request $request, MonitoringEvaluationStore $evaluationStore): RedirectResponse
     {
         $validated = $request->validate([
             'sheet' => ['nullable', 'string', 'max:255'],
@@ -59,12 +59,12 @@ final class MonitoringController extends Controller
             'rank' => is_string($validated['rank'] ?? null) ? trim($validated['rank']) : null,
             'award' => $validated['award'] ?? null,
         ]);
-        $evaluationCache->invalidate();
+        $evaluationStore->markStale();
 
         return redirect()->route('monitoring.index')->with('status', 'Запис моніторингу успішно додано.');
     }
 
-    public function update(Request $request, MonitoringEvaluationCache $evaluationCache, int $id): RedirectResponse
+    public function update(Request $request, MonitoringEvaluationStore $evaluationStore, int $id): RedirectResponse
     {
         $record = MonitoringRecord::query()->findOrFail($id);
 
@@ -87,30 +87,30 @@ final class MonitoringController extends Controller
             'rank' => is_string($validated['rank'] ?? null) ? trim($validated['rank']) : null,
             'award' => $validated['award'] ?? null,
         ]);
-        $evaluationCache->invalidate();
+        $evaluationStore->markStale();
 
         return redirect()->route('monitoring.index')->with('status', 'Запис моніторингу оновлено.');
     }
 
-    public function destroy(MonitoringEvaluationCache $evaluationCache, int $id): RedirectResponse
+    public function destroy(MonitoringEvaluationStore $evaluationStore, int $id): RedirectResponse
     {
         $record = MonitoringRecord::query()->findOrFail($id);
         $record->delete();
 
-        $evaluationCache->invalidate();
+        $evaluationStore->markStale();
 
         return redirect()->route('monitoring.index')->with('status', 'Запис моніторингу видалено.');
     }
 
-    public function clear(MonitoringEvaluationCache $evaluationCache): RedirectResponse
+    public function clear(MonitoringEvaluationStore $evaluationStore): RedirectResponse
     {
         MonitoringRecord::query()->delete();
-        $evaluationCache->invalidate();
+        $evaluationStore->markStale();
 
         return redirect()->route('monitoring.index')->with('status', 'Усі записи моніторингу видалено.');
     }
 
-    public function import(Request $request, MonitoringCsvImporter $importer, MonitoringEvaluationCache $evaluationCache): RedirectResponse
+    public function import(Request $request, MonitoringCsvImporter $importer, MonitoringEvaluationStore $evaluationStore): RedirectResponse
     {
         $request->validate([
             'csv_file' => ['required', 'file', 'max:20480'],
@@ -124,7 +124,7 @@ final class MonitoringController extends Controller
 
         $imported = $importer->import($file);
         if ($imported > 0) {
-            $evaluationCache->invalidate();
+            $evaluationStore->markStale();
         }
 
         return redirect()->route('monitoring.index')->with('status', "Успішно імпортовано {$imported} записів у таблицю моніторингу.");
@@ -159,7 +159,7 @@ final class MonitoringController extends Controller
         return $exportService->stream($query->get());
     }
 
-    public function indexJson(Request $request, MonitoringQueryService $queryService, MonitoringEvaluationCache $evaluationCache): JsonResponse
+    public function indexJson(Request $request, MonitoringQueryService $queryService): JsonResponse
     {
         $search = trim($request->string('q')->toString());
         $perPage = $request->integer('perPage', 15);
@@ -170,7 +170,7 @@ final class MonitoringController extends Controller
         /** @var array<string> $filters */
         $filters = is_array($filtersRaw) ? array_filter($filtersRaw, is_string(...)) : [];
 
-        $responseData = $queryService->indexData($search, array_values($filters), $sort, $direction, $page, $perPage, $evaluationCache);
+        $responseData = $queryService->indexData($search, array_values($filters), $sort, $direction, $page, $perPage);
 
         return response()->json($responseData);
     }
@@ -178,13 +178,13 @@ final class MonitoringController extends Controller
     /**
      * Return distinct values for a given column, used by the filter dropdown UI.
      */
-    public function distinctJson(Request $request, MonitoringQueryService $queryService, MonitoringEvaluationCache $evaluationCache): JsonResponse
+    public function distinctJson(Request $request, MonitoringQueryService $queryService): JsonResponse
     {
         $columnString = $request->string('column')->toString();
         $column = $columnString !== '' ? $columnString : null;
         $search = trim($request->string('q')->toString());
 
-        $values = $queryService->distinctValues($column, $search, $evaluationCache);
+        $values = $queryService->distinctValues($column, $search);
 
         return response()->json(['values' => $values]);
     }

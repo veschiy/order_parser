@@ -6,7 +6,7 @@ namespace Tests\Feature;
 
 use App\Models\Order;
 use App\Services\Http\BrowserlikeClient;
-use App\Services\Monitoring\MonitoringEvaluationCache;
+use App\Services\Monitoring\MonitoringEvaluationStore;
 use App\Services\Parsers\AwardsParserService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -202,6 +202,6 @@ final class ParseFileTest extends TestCase
             },
         );
 
-        return new AwardsParserService(app(MonitoringEvaluationCache::class), client: $client);
+        return new AwardsParserService(app(MonitoringEvaluationStore::class), client: $client);
     }
 }

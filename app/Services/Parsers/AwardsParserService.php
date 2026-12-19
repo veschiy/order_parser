@@ -10,7 +10,7 @@ use App\Models\ParseRun;
 use App\Services\Documents\DecreeParser;
 use App\Services\Documents\ParsedDecree;
 use App\Services\Http\BrowserlikeClient;
-use App\Services\Monitoring\MonitoringEvaluationCache;
+use App\Services\Monitoring\MonitoringEvaluationStore;
 use App\Services\Rss\FeedItem;
 use App\Services\Rss\FeedParser;
 use Illuminate\Support\Facades\DB;
@@ -25,7 +25,7 @@ final class AwardsParserService
     private readonly BrowserlikeClient $client;
 
     public function __construct(
-        private readonly MonitoringEvaluationCache $evaluationCache,
+        private readonly MonitoringEvaluationStore $evaluationStore,
         ?FeedParser $feedParser = null,
         ?DecreeParser $decreeParser = null,
         ?BrowserlikeClient $client = null,
@@ -62,7 +62,7 @@ final class AwardsParserService
 
         $status = $summary['errors'] === [] ? 'completed' : 'completed_with_errors';
         $this->finishParseRun($run, $summary, $status);
-        $this->evaluationCache->invalidate();
+        $this->evaluationStore->markStale();
 
         return $summary;
     }
@@ -194,7 +194,7 @@ final class AwardsParserService
             'error' => $error,
             'finished_at' => now(),
         ])->save();
-        $this->evaluationCache->invalidate();
+        $this->evaluationStore->markStale();
 
         return $summary;
     }

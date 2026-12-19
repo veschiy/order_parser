@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\Awardee;
-use App\Services\Monitoring\MonitoringEvaluationCache;
+use App\Services\Monitoring\MonitoringEvaluationStore;
 use App\Services\Names\UkrainianNameNormalizer;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -16,7 +16,7 @@ use Illuminate\Support\Collection;
 #[Description('Recalculate awardee names from their stored source name parts')]
 final class NormalizeAwardeeNames extends Command
 {
-    public function handle(UkrainianNameNormalizer $normalizer, MonitoringEvaluationCache $evaluationCache): int
+    public function handle(UkrainianNameNormalizer $normalizer, MonitoringEvaluationStore $evaluationStore): int
     {
         $apply = (bool) $this->option('apply');
         $updated = 0;
@@ -30,7 +30,7 @@ final class NormalizeAwardeeNames extends Command
         });
 
         if ($apply && $updated > 0) {
-            $evaluationCache->invalidate();
+            $evaluationStore->markStale();
         }
 
         $this->newLine();

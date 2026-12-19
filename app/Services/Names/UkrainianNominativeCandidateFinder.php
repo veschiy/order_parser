@@ -9,6 +9,8 @@ use Shevchenko\Shevchenko;
 
 final class UkrainianNominativeCandidateFinder
 {
+    private ?Shevchenko $shevchenko = null;
+
     public function find(string $source, string $field, string $gender): ?string
     {
         if (! class_exists(Shevchenko::class)) {
@@ -16,7 +18,9 @@ final class UkrainianNominativeCandidateFinder
         }
 
         try {
-            return $this->searchNominativeCandidate(new Shevchenko, $source, $field, $gender);
+            $this->shevchenko ??= new Shevchenko;
+
+            return $this->searchNominativeCandidate($this->shevchenko, $source, $field, $gender);
         } catch (\Throwable) {
             return null;
         }

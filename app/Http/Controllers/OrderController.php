@@ -6,7 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Awardee;
 use App\Models\Order;
-use App\Services\Monitoring\MonitoringEvaluationCache;
+use App\Services\Monitoring\MonitoringEvaluationStore;
 use App\Services\PaginationResponse;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -102,22 +102,22 @@ final class OrderController extends Controller
         ]);
     }
 
-    public function destroy(MonitoringEvaluationCache $evaluationCache, int $id): RedirectResponse
+    public function destroy(MonitoringEvaluationStore $evaluationStore, int $id): RedirectResponse
     {
         $order = Order::withTrashed()->findOrFail($id);
         $order->delete();
 
-        $evaluationCache->invalidate();
+        $evaluationStore->markStale();
 
         return redirect()->route('orders.index')->with('status', 'Указ позначено як видалений.');
     }
 
-    public function restore(MonitoringEvaluationCache $evaluationCache, int $id): RedirectResponse
+    public function restore(MonitoringEvaluationStore $evaluationStore, int $id): RedirectResponse
     {
         $order = Order::withTrashed()->findOrFail($id);
         $order->restore();
 
-        $evaluationCache->invalidate();
+        $evaluationStore->markStale();
 
         return redirect()->route('orders.show', $order->id)->with('status', 'Указ відновлено.');
     }

@@ -4,15 +4,20 @@ declare(strict_types=1);
 
 namespace App\Services\Monitoring;
 
+use App\Exceptions\MonitoringEvaluationException;
 use App\Models\MonitoringRecord;
 use App\Services\PaginationResponse;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use stdClass;
 
-final class MonitoringQueryService
+final readonly class MonitoringQueryService
 {
-    private const string DECREE_PREFIX = 'Указ #';
+    public function __construct(private MonitoringEvaluationStore $evaluationStore) {}
 
     /**
      * @param  list<string>  $filters
@@ -24,7 +29,7 @@ final class MonitoringQueryService
 
         if ($search !== '') {
             $pattern = '%'.mb_strtolower($search, 'UTF-8').'%';
-            $query->where(function ($builder) use ($pattern): void {
+            $query->where(function (Builder $builder) use ($pattern): void {
                 $builder
                     ->whereRaw('mb_lower(full_name) like ?', [$pattern])
                     ->orWhereRaw("mb_lower(coalesce(tax_id, '')) like ?", [$pattern])
@@ -46,20 +51,19 @@ final class MonitoringQueryService
             $values = $parts[1] === '' ? [] : explode(',', $parts[1]);
 
             if ($column === 'score') {
-                [$query, $scoreFilter] = $this->applyScoreFilter($query, $values);
+                [, $scoreFilter] = $this->applyScoreFilter($query, $values);
 
                 continue;
             }
 
             if ($column === 'matches') {
                 $matchesFilter['hasNoMatches'] = in_array('__empty__', $values, true);
-                $matchesFilter['decreeDisplays'] = array_values(array_filter($values, fn (string $value): bool => $value !== '__empty__'));
+                $matchesFilter['decreeDisplays'] = array_values(array_filter($values, static fn (string $value): bool => $value !== '__empty__'));
 
                 continue;
             }
 
-            $allowedColumns = ['sheet', 'rank', 'full_name', 'submission_date', 'award'];
-            if (in_array($column, $allowedColumns, true)) {
+            if (in_array($column, ['sheet', 'rank', 'full_name', 'submission_date', 'award'], true)) {
                 $this->applyColumnFilter($query, $column, $values);
             }
         }
@@ -71,26 +75,77 @@ final class MonitoringQueryService
 
     /**
      * @param  list<string>  $filters
-     * @return array{data: list<array<string, mixed>>, pagination: array<string, mixed>, totalCount: int, distinctMatches: list<string>}
+     * @return array{data: list<array<string, mixed>>, pagination: array<string, mixed>, totalCount: int, distinctMatches: list<string>, evaluationsPending: bool}
      */
-    public function indexData(string $search, array $filters, ?string $sort, string $direction, int $page, int $perPage, MonitoringEvaluationCache $evaluationCache): array
+    public function indexData(string $search, array $filters, ?string $sort, string $direction, int $page, int $perPage): array
     {
+        $this->evaluationStore->ensureRebuildQueued();
+        $generation = $this->evaluationStore->generation();
         ['query' => $query, 'scoreFilter' => $scoreFilter, 'matchesFilter' => $matchesFilter] = $this->buildFilteredQuery($search, $filters, $sort, $direction);
+        $decreeDisplays = $this->buildDecreeDisplays($query, $generation);
 
-        $hasMatchesFilter = ! empty($matchesFilter['decreeDisplays']) || $matchesFilter['hasNoMatches'];
+        $query->leftJoin('monitoring_evaluations as evaluation', function (JoinClause $join) use ($generation): void {
+            $join->on('evaluation.monitoring_record_id', '=', 'monitoring_records.id')
+                ->where('evaluation.generation', '=', $generation);
+        })->select('monitoring_records.*', 'evaluation.score as evaluation_score');
 
-        // Collect distinct decree display numbers from all evaluations before pagination.
-        $allRecords = $query->get();
-        $allEvaluations = $evaluationCache->forRecords($allRecords);
-        $decreeDisplays = $this->buildDecreeDisplays($allEvaluations);
+        if ($scoreFilter !== null) {
+            $query->whereIn('evaluation.score', $scoreFilter);
+        }
 
-        $evaluations = $this->applyFilters($allEvaluations, $scoreFilter, $hasMatchesFilter, $matchesFilter);
-        $evaluations = $this->applyComputedSorting($evaluations, $sort, $direction);
+        $this->applyPersistedMatchesFilter($query, $matchesFilter, $generation);
+        $this->applyEvaluationSorting($query, $sort, $direction, $generation);
 
-        $total = $evaluations->count();
-        $evaluations = $evaluations->forPage($page, $perPage);
+        $records = $query->paginate(
+            $perPage,
+            ['monitoring_records.*', 'evaluation.score as evaluation_score'],
+            'page',
+            $page,
+        );
+        $recordIds = array_map(static fn (MonitoringRecord $record): int => (int) $record->id, $records->items());
+        $matchesByRecord = $recordIds === []
+            ? collect()
+            : DB::table('monitoring_evaluation_matches')
+                ->where('generation', $generation)
+                ->whereIn('monitoring_record_id', $recordIds)
+                ->orderBy('id')
+                ->get()
+                ->groupBy('monitoring_record_id');
 
-        return $this->buildJsonResponse($evaluations, $page, $total, $perPage, $decreeDisplays);
+        $data = [];
+        foreach ($records->items() as $record) {
+            $evaluationScore = filter_var($record->getAttribute('evaluation_score'), FILTER_VALIDATE_INT);
+            $evaluationPending = $evaluationScore === false;
+            $matches = $matchesByRecord->get($record->id, collect());
+            $matchData = $matches->map(fn (stdClass $match): array => $this->matchToArray($match))->all();
+            $decrees = $matches->map(fn (stdClass $match): string => $this->stringValue($match->decree_display))->all();
+            $matchesSummary = $decrees === [] ? 'Не знайдено' : implode(', ', $decrees);
+            if ($evaluationPending) {
+                $matchesSummary = 'Оцінювання очікує на обробку';
+            }
+
+            $data[] = [
+                'id' => $record->id,
+                'sheet' => $record->sheet ?? '',
+                'full_name' => $record->full_name,
+                'submission_date' => $record->submission_date?->format('Y-m-d') ?? '',
+                'submission_date_display' => $record->submission_date?->format('d.m.Y') ?? '—',
+                'award' => $record->award ?? '',
+                'rank' => $record->rank ?? '',
+                'score' => $evaluationPending ? 0 : $evaluationScore,
+                'evaluation_pending' => $evaluationPending,
+                'matches' => $matchData,
+                'matchesSummary' => $matchesSummary,
+            ];
+        }
+
+        return [
+            'data' => $data,
+            'pagination' => PaginationResponse::fromValues($page, $records->total(), $perPage),
+            'totalCount' => MonitoringRecord::query()->count(),
+            'distinctMatches' => $decreeDisplays,
+            'evaluationsPending' => $this->evaluationStore->hasPendingEvaluations(),
+        ];
     }
 
     /**
@@ -98,7 +153,7 @@ final class MonitoringQueryService
      *
      * @return list<string>
      */
-    public function distinctValues(?string $column, string $search, MonitoringEvaluationCache $evaluationCache): array
+    public function distinctValues(?string $column, string $search): array
     {
         $formatValue = static function (mixed $value): string {
             if ($value instanceof Carbon) {
@@ -112,15 +167,17 @@ final class MonitoringQueryService
             return '';
         };
 
-        if ($column === 'score') {
-            return ['0', '1', '2', '3', '4', '__empty__'];
-        }
-
         $allowedColumns = ['sheet', 'rank', 'full_name', 'submission_date', 'award'];
-        if ($column === 'matches') {
-            ['query' => $matchQuery] = $this->buildFilteredQuery($search);
-            $evaluations = $evaluationCache->forRecords($matchQuery->get());
-            $values = $this->buildDecreeDisplays($evaluations);
+        $values = [];
+
+        if ($column === 'score') {
+            $values = ['0', '1', '2', '3', '4', '__empty__'];
+        } elseif ($column === 'matches') {
+            $this->evaluationStore->ensureRebuildQueued();
+            $generation = $this->evaluationStore->generation();
+            ['query' => $query] = $this->buildFilteredQuery($search);
+
+            $values = $this->buildDecreeDisplays($query, $generation);
         } elseif (in_array($column, $allowedColumns, true)) {
             ['query' => $query] = $this->buildFilteredQuery($search);
             /** @var list<string> $values */
@@ -128,8 +185,6 @@ final class MonitoringQueryService
                 ->map($formatValue)
                 ->sort()->values()->toArray();
             $values[] = '__empty__';
-        } else {
-            $values = [];
         }
 
         return $values;
@@ -152,35 +207,88 @@ final class MonitoringQueryService
     }
 
     /**
-     * Apply score and matches filters to evaluations.
-     *
-     * @param  Collection<int, MonitoringEvaluation>  $evaluations
-     * @param  int[]|null  $scoreFilter
+     * @param  Builder<MonitoringRecord>  $query
      * @param  array{decreeDisplays: list<string>, hasNoMatches: bool}  $matchesFilter
-     * @return Collection<int, MonitoringEvaluation>
      */
-    private function applyFilters(Collection $evaluations, ?array $scoreFilter, bool $hasMatchesFilter, array $matchesFilter): Collection
+    private function applyPersistedMatchesFilter(Builder $query, array $matchesFilter, int $generation): void
     {
-        if ($scoreFilter === null && ! $hasMatchesFilter) {
-            return $evaluations;
-        }
+        $decreeDisplays = $matchesFilter['decreeDisplays'];
 
-        if ($scoreFilter !== null) {
-            $evaluations = $evaluations->filter(fn ($evaluation): bool => in_array($evaluation->score, $scoreFilter, true));
-        }
+        if ($matchesFilter['hasNoMatches']) {
+            $query->where(function (Builder $builder) use ($decreeDisplays, $generation): void {
+                $builder->whereNotExists($this->matchExistsQuery($generation));
 
-        if ($hasMatchesFilter) {
-            $evaluations = $evaluations->filter(function ($evaluation) use ($matchesFilter): bool {
-                $evaluationDecreeDisplays = array_map(
-                    $this->decreeDisplay(...),
-                    $evaluation->matches,
-                );
-
-                return $this->passesMatchesFilter($evaluationDecreeDisplays !== [], $evaluationDecreeDisplays, $matchesFilter);
+                if ($decreeDisplays !== []) {
+                    $builder->orWhereExists($this->matchExistsQuery($generation, $decreeDisplays));
+                }
             });
+
+            return;
         }
 
-        return $evaluations;
+        if ($decreeDisplays !== []) {
+            $query->whereExists($this->matchExistsQuery($generation, $decreeDisplays));
+        }
+    }
+
+    /**
+     * @param  list<string>  $decreeDisplays
+     */
+    private function matchExistsQuery(int $generation, array $decreeDisplays = []): Closure
+    {
+        return static function (QueryBuilder $query) use ($generation, $decreeDisplays): void {
+            $query->selectRaw('1')
+                ->from('monitoring_evaluation_matches as evaluation_match')
+                ->whereColumn('evaluation_match.monitoring_record_id', 'monitoring_records.id')
+                ->where('evaluation_match.generation', $generation);
+
+            if ($decreeDisplays !== []) {
+                $query->whereIn('evaluation_match.decree_display', $decreeDisplays);
+            }
+        };
+    }
+
+    /**
+     * @param  Builder<MonitoringRecord>  $query
+     * @return list<string>
+     */
+    private function buildDecreeDisplays(Builder $query, int $generation): array
+    {
+        $matchingRecordIds = (clone $query)
+            ->reorder()
+            ->select('monitoring_records.id');
+        $decreeDisplays = array_values(array_map(
+            $this->stringValue(...),
+            DB::table('monitoring_evaluation_matches')
+                ->where('generation', $generation)
+                ->whereIn('monitoring_record_id', $matchingRecordIds)
+                ->distinct()
+                ->orderBy('decree_display')
+                ->pluck('decree_display')
+                ->all(),
+        ));
+
+        sort($decreeDisplays, SORT_NATURAL | SORT_FLAG_CASE);
+        $decreeDisplays[] = '__empty__';
+
+        return $decreeDisplays;
+    }
+
+    /**
+     * @param  Builder<MonitoringRecord>  $query
+     */
+    private function applyEvaluationSorting(Builder $query, ?string $sort, string $direction, int $generation): void
+    {
+        $order = $direction === 'desc' ? 'desc' : 'asc';
+
+        if ($sort === 'score') {
+            $query->orderBy('evaluation.score', $order)->orderBy('monitoring_records.id');
+        } elseif ($sort === 'matches') {
+            $query->orderByRaw(
+                '(select count(*) from monitoring_evaluation_matches as evaluation_match where evaluation_match.monitoring_record_id = monitoring_records.id and evaluation_match.generation = ?) '.$order,
+                [$generation],
+            )->orderBy('monitoring_records.id');
+        }
     }
 
     /**
@@ -192,10 +300,10 @@ final class MonitoringQueryService
     private function applyColumnFilter(Builder $query, string $column, array $values): void
     {
         $hasEmpty = in_array('__empty__', $values, true);
-        $nonEmptyValues = array_values(array_filter($values, fn (string $value): bool => $value !== '__empty__'));
+        $nonEmptyValues = array_values(array_filter($values, static fn (string $value): bool => $value !== '__empty__'));
 
         if ($hasEmpty && $nonEmptyValues === []) {
-            $query->where(function ($builder) use ($column): void {
+            $query->where(function (Builder $builder) use ($column): void {
                 $builder->whereNull($column)->orWhere($column, '');
             });
 
@@ -213,72 +321,15 @@ final class MonitoringQueryService
     }
 
     /**
-     * Apply post-evaluation sorting for computed columns (score, matches).
-     *
-     * @param  Collection<int, MonitoringEvaluation>  $evaluations
-     * @return Collection<int, MonitoringEvaluation>
-     */
-    private function applyComputedSorting(Collection $evaluations, ?string $sort, string $direction): Collection
-    {
-        if ($sort === 'score') {
-            $evaluations = $evaluations->sortBy(fn ($evaluation) => $evaluation->score, SORT_NUMERIC, $direction === 'desc');
-        }
-
-        if ($sort === 'matches') {
-            $evaluations = $evaluations->sortBy(fn ($evaluation): int => count($evaluation->matches), SORT_NUMERIC, $direction === 'desc');
-        }
-
-        return $evaluations;
-    }
-
-    /**
-     * Build a sorted array of distinct decree display numbers from evaluations.
-     *
-     * @param  Collection<int, MonitoringEvaluation>  $evaluations
-     * @return list<string>
-     */
-    private function buildDecreeDisplays(Collection $evaluations): array
-    {
-        $decreeDisplays = [];
-        foreach ($evaluations as $evaluation) {
-            foreach ($evaluation->matches as $match) {
-                $decreeDisplays[] = $this->decreeDisplay($match);
-            }
-        }
-
-        $decreeDisplays = array_values(array_unique($decreeDisplays, SORT_STRING));
-        sort($decreeDisplays, SORT_NATURAL | SORT_FLAG_CASE);
-        $decreeDisplays[] = '__empty__';
-
-        /** @var list<string> $decreeDisplays */
-        return $decreeDisplays;
-    }
-
-    /**
-     * @param  list<string>  $evaluationDecreeDisplays
-     * @param  array{decreeDisplays: list<string>, hasNoMatches: bool}  $matchesFilter
-     */
-    private function passesMatchesFilter(bool $hasMatches, array $evaluationDecreeDisplays, array $matchesFilter): bool
-    {
-        $hasDecreeFilter = $matchesFilter['decreeDisplays'] !== [];
-        $hasDecreeMatch = $hasMatches && count(array_intersect($evaluationDecreeDisplays, $matchesFilter['decreeDisplays'])) > 0;
-
-        if ($matchesFilter['hasNoMatches']) {
-            return $hasDecreeFilter ? ! $hasMatches || $hasDecreeMatch : ! $hasMatches;
-        }
-
-        return ! $hasDecreeFilter || $hasDecreeMatch;
-    }
-
-    /**
-     * Apply sorting to the query builder.
-     *
      * @param  Builder<MonitoringRecord>  $query
      */
     private function applySorting(Builder $query, ?string $sort, string $direction): void
     {
-        $sortableColumns = ['sheet', 'full_name', 'submission_date', 'award'];
+        if ($sort === 'score' || $sort === 'matches') {
+            return;
+        }
 
+        $sortableColumns = ['sheet', 'full_name', 'submission_date', 'award'];
         if ($sort !== null && in_array($sort, $sortableColumns, true)) {
             $query->orderBy($sort, $direction === 'desc' ? 'desc' : 'asc');
 
@@ -289,72 +340,53 @@ final class MonitoringQueryService
     }
 
     /**
-     * Build the JSON response array for the monitoring table.
-     *
-     * @param  Collection<int, MonitoringEvaluation>  $evaluations
-     * @param  list<string>  $decreeDisplays
-     * @return array{data: list<array<string, mixed>>, pagination: array<string, mixed>, totalCount: int, distinctMatches: list<string>}
+     * @return array{awardee_id: int, order_id: int, order_display: string, award: string, score: int, rankMatched: bool, awardMatched: bool, dateMatched: bool}
      */
-    private function buildJsonResponse(Collection $evaluations, int $page, int $total, int $perPage, array $decreeDisplays): array
+    private function matchToArray(stdClass $match): array
     {
-        /** @var list<array<string, mixed>> $data */
-        $data = $evaluations->map(fn ($evaluation): array => $this->evaluationToArray($evaluation))->values()->toArray();
+        $award = $match->award;
+        if ($award !== null && ! is_string($award)) {
+            throw new MonitoringEvaluationException('A monitoring evaluation match contains an invalid award.');
+        }
 
         return [
-            'data' => $data,
-            'pagination' => PaginationResponse::fromValues($page, $total, $perPage),
-            'totalCount' => MonitoringRecord::query()->count(),
-            'distinctMatches' => $decreeDisplays,
+            'awardee_id' => $this->integerValue($match->awardee_id),
+            'order_id' => $this->integerValue($match->order_id),
+            'order_display' => $this->stringValue($match->decree_display),
+            'award' => $award ?? '—',
+            'score' => $this->integerValue($match->score),
+            'rankMatched' => $this->booleanValue($match->rank_matched),
+            'awardMatched' => $this->booleanValue($match->award_matched),
+            'dateMatched' => $this->booleanValue($match->date_matched),
         ];
     }
 
-    /**
-     * Convert a single evaluation to an array for the JSON response.
-     *
-     * @return array<string, mixed>
-     */
-    private function evaluationToArray(MonitoringEvaluation $evaluation): array
+    private function integerValue(mixed $value): int
     {
-        $matchesSummary = $evaluation->matches === []
-            ? 'Не знайдено'
-            : implode(', ', array_map($this->decreeDisplay(...), $evaluation->matches));
+        $integer = filter_var($value, FILTER_VALIDATE_INT);
+        if ($integer === false) {
+            throw new MonitoringEvaluationException('A monitoring evaluation match contains an invalid integer.');
+        }
 
-        return [
-            'id' => $evaluation->record->id,
-            'sheet' => $evaluation->record->sheet ?? '',
-            'full_name' => $evaluation->record->full_name,
-            'submission_date' => $evaluation->record->submission_date?->format('Y-m-d') ?? '',
-            'submission_date_display' => $evaluation->record->submission_date?->format('d.m.Y') ?? '—',
-            'award' => $evaluation->record->award ?? '',
-            'rank' => $evaluation->record->rank ?? '',
-            'score' => $evaluation->score,
-            'matches' => array_map($this->matchToArray(...), $evaluation->matches),
-            'matchesSummary' => $matchesSummary,
-        ];
+        return $integer;
     }
 
-    /**
-     * Convert a single match to an array for the JSON response.
-     *
-     * @return array<string, mixed>
-     */
-    private function matchToArray(MonitoringMatch $match): array
+    private function booleanValue(mixed $value): bool
     {
-        return [
-            'awardee_id' => $match->awardee->id,
-            'order_id' => $match->awardee->order_id,
-            'order_display' => $this->decreeDisplay($match),
-            'award' => $match->awardee->award ?? '—',
-            'score' => $match->score,
-            'rankMatched' => $match->rankMatched,
-            'awardMatched' => $match->awardMatched,
-            'dateMatched' => $match->dateMatched,
-        ];
+        $boolean = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if ($boolean === null) {
+            throw new MonitoringEvaluationException('A monitoring evaluation match contains an invalid boolean.');
+        }
+
+        return $boolean;
     }
 
-    private function decreeDisplay(MonitoringMatch $match): string
+    private function stringValue(mixed $value): string
     {
-        return $match->awardee->order?->displayNumber()
-            ?? self::DECREE_PREFIX.$match->awardee->order_id;
+        if (! is_string($value)) {
+            throw new MonitoringEvaluationException('A monitoring evaluation match contains an invalid string.');
+        }
+
+        return $value;
     }
 }

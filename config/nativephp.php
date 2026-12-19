@@ -159,6 +159,12 @@ return [
             'timeout' => 60,
             'sleep' => 3,
         ],
+        'monitoring' => [
+            'queues' => ['monitoring'],
+            'memory_limit' => 256,
+            'timeout' => 3600,
+            'sleep' => 3,
+        ],
     ],
 
     /**

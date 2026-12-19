@@ -8,7 +8,7 @@ use App\Http\Requests\ParseRequest;
 use App\Models\Awardee;
 use App\Models\Order;
 use App\Models\ParseRun;
-use App\Services\Monitoring\MonitoringEvaluationCache;
+use App\Services\Monitoring\MonitoringEvaluationStore;
 use App\Services\Parsers\AwardsParserService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
@@ -163,14 +163,14 @@ final class ParseController extends Controller
             && (! isset($parts['port']) || $parts['port'] === 443);
     }
 
-    public function clearDatabase(MonitoringEvaluationCache $evaluationCache): RedirectResponse
+    public function clearDatabase(MonitoringEvaluationStore $evaluationStore): RedirectResponse
     {
         DB::transaction(function (): void {
             Awardee::query()->delete();
             Order::withTrashed()->forceDelete();
             ParseRun::query()->delete();
         });
-        $evaluationCache->invalidate();
+        $evaluationStore->markStale();
 
         return redirect()
             ->route('parse.index')
